@@ -7,7 +7,8 @@ export interface IUser extends Document {
   email: string;
   phoneNumber?: string; // Changed to string
   role: "user" | "admin";
-  isPremium: boolean;
+  plan: string;
+  credits: number;
   premium_until?: Date | null;
   referralCode?: string; // New: Unique code for this user to share
   invitedBy?: Types.ObjectId; // New: Who invited this user (self-referencing)
@@ -50,9 +51,14 @@ const userSchema = new Schema<IUser>(
       enum: ["user", "admin"],
       default: "user",
     },
-    isPremium: {
-      type: Boolean,
-      default: false,
+    plan: {
+      type: String,
+      enum : ['a', 'b' ,'c'],
+      default: 'a',
+    },
+    credits : {
+      type : Number,
+      defualt : 0
     },
     premium_until: {
       type: Date,
