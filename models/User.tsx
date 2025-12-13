@@ -1,14 +1,17 @@
-import mongoose, { Schema, Document } from "mongoose";
+import mongoose, { Schema, Document, Types } from "mongoose";
 
 export interface IUser extends Document {
   name?: string;
   lastName?: string;
-  userName?: string;
+  userName: string; // Made required as per your original intent
   email: string;
-  phoneNumber?: number;
+  phoneNumber?: string; // Changed to string
   role: "user" | "admin";
   isPremium: boolean;
   premium_until?: Date | null;
+  referralCode?: string; // New: Unique code for this user to share
+  invitedBy?: Types.ObjectId; // New: Who invited this user (self-referencing)
+  affiliateBalance: number; // New: Total earned rewards (e.g., in USD or points)
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -17,17 +20,17 @@ const userSchema = new Schema<IUser>(
   {
     name: {
       type: String,
-      require : false,
+      required: false,
       trim: true,
     },
     lastName: {
       type: String,
       trim: true,
-      require : false,
+      required: false,
     },
     userName: {
       type: String,
-      require : true,
+      required: true,
       unique: true,
       trim: true,
     },
@@ -39,7 +42,7 @@ const userSchema = new Schema<IUser>(
       trim: true,
     },
     phoneNumber: {
-      type: Number,
+      type: String, // Changed from Number
       required: false,
     },
     role: {
@@ -55,9 +58,25 @@ const userSchema = new Schema<IUser>(
       type: Date,
       default: null,
     },
+    referralCode: {
+      type: String,
+      unique: true,
+      sparse: true, // Allows nulls without uniqueness conflicts
+      index: true,
+    },
+    invitedBy: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    affiliateBalance: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
   },
   {
-    timestamps: true, // adds createdAt & updatedAt automatically
+    timestamps: true,
   }
 );
 
