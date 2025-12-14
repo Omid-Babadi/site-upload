@@ -53,4 +53,8 @@ const affiliateReferralSchema = new Schema<IAffiliateReferral>(
 // Prevent duplicate referral for same invitee
 affiliateReferralSchema.index({ inviterId: 1, inviteeId: 1 }, { unique: true });
 
+<<<<<<< HEAD
 export default mongoose.model<IAffiliateReferral>("AffiliateReferral", affiliateReferralSchema);
+=======
+export default mongoose.model<IAffiliateReferral>("AffiliateReferral", affiliateReferralSchema);
+>>>>>>> 0803ac10d5eec9b2fc6aa18a88b9e26023e841c3

@@ -31,4 +31,8 @@ const affiliateRewardSchema = new Schema<IAffiliateReward>(
   }
 );
 
+<<<<<<< HEAD
 export default mongoose.model<IAffiliateReward>("AffiliateReward", affiliateRewardSchema);
+=======
+export default mongoose.model<IAffiliateReward>("AffiliateReward", affiliateRewardSchema);
+>>>>>>> 0803ac10d5eec9b2fc6aa18a88b9e26023e841c3

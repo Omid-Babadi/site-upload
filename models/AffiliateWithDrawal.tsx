@@ -64,4 +64,8 @@ affiliateWithdrawalSchema.index({ createdAt: -1 });
 export default mongoose.model<IAffiliateWithdrawal>(
   "AffiliateWithdrawal",
   affiliateWithdrawalSchema
+<<<<<<< HEAD
 );
+=======
+);
+>>>>>>> 0803ac10d5eec9b2fc6aa18a88b9e26023e841c3

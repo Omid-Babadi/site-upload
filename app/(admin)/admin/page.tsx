@@ -1,5 +1,5 @@
-"use client"
 
+<<<<<<< HEAD
 import { useState, useEffect, useCallback } from "react"
 import { AdminSidebar } from "@/app/(admin)/_components/admin-sidebar"
 import { DashboardView } from "@/app/(admin)/_components/dashboard-view"
@@ -132,3 +132,5 @@ export default function AdminPanel() {
     </div>
   )
 }
+=======
+>>>>>>> 0803ac10d5eec9b2fc6aa18a88b9e26023e841c3
