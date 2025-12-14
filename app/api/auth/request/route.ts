@@ -1,29 +1,41 @@
 import { NextResponse } from "next/server";
-import { SignJWT } from "jose";
 import nodemailer from "nodemailer";
 import User from "@/models/User";
+import MagicLink from "@/models/MagicLink";
 import { Connection } from "@/lib/db/connection";
+import crypto from "crypto";
+import bcrypt from "bcrypt";
+import { z } from "zod";
+import { rateLimiterMinute, rateLimiterHour } from "@/lib/rate-limiter";
+
+const requestSchema = z.object({
+  email: z.string().email(),
+  username: z.string().optional(),
+  isSignUp: z.boolean(),
+  recaptchaToken: z.string(),
+}).refine(data => !data.isSignUp || (data.isSignUp && data.username), {
+    message: "Username is required for signup",
+    path: ["username"],
+});
 
 export async function POST(req: Request) {
   try {
+    const ip = req.headers.get("x-forwarded-for") ?? "127.0.0.1";
     const body = await req.json();
-    const { email, username, isSignUp, recaptchaToken } = body;
+    const parsed = requestSchema.safeParse(body);
 
-    // Validate required fields
-    if (!email || !recaptchaToken) {
-      return NextResponse.json(
-        { error: "Email and reCAPTCHA verification required" },
-        { status: 400 }
-      );
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.errors }, { status: 400 });
     }
 
-    // For signup, username is required
-    if (isSignUp && !username) {
-      return NextResponse.json(
-        { error: "Username is required for signup" },
-        { status: 400 }
-      );
-    }
+    const { email, username, isSignUp, recaptchaToken } = parsed.data;
+
+    await Promise.all([
+      rateLimiterMinute.consume(ip),
+      rateLimiterHour.consume(ip),
+      rateLimiterMinute.consume(email),
+      rateLimiterHour.consume(email),
+    ]);
 
     // Verify reCAPTCHA token
     const recaptchaResponse = await fetch(
@@ -42,7 +54,6 @@ export async function POST(req: Request) {
 
     const recaptchaData = await recaptchaResponse.json();
 
-    // Check if reCAPTCHA verification succeeded
     if (!recaptchaData.success || recaptchaData.score < 0.5) {
       console.error("reCAPTCHA verification failed:", recaptchaData);
       return NextResponse.json(
@@ -53,69 +64,48 @@ export async function POST(req: Request) {
 
     await Connection();
 
-    // For signup, check if user already exists
+    const normalizedEmail = email.toLowerCase().trim();
+    const trimmedUsername = username?.trim();
+
     if (isSignUp) {
       const existingUser = await User.findOne({
-        $or: [
-          { email: email.toLowerCase().trim() },
-          { username: username.trim() }
-        ]
+        $or: [{ email: normalizedEmail }, { username: trimmedUsername }],
       });
 
       if (existingUser) {
-        // Check which field(s) already exist
-        const errors = [];
-        
-        if (existingUser.email === email.toLowerCase().trim()) {
-          errors.push("email");
+        let error = "User already exists";
+        if (existingUser.email === normalizedEmail) {
+          error = "A user with this email already exists.";
+        } else if (existingUser.username === trimmedUsername) {
+          error = "A user with this username already exists.";
         }
-        
-        if (existingUser.username === username.trim()) {
-          errors.push("username");
-        }
-
-        // Return specific error message
-        let errorMessage = "";
-        if (errors.length === 2) {
-          errorMessage = "یک کاربر با این نام کاربری و ایمیل از قبل وجود دارد";
-        } else if (errors.includes("email")) {
-          errorMessage = "یک کاربر با این ایمیل از قبل وجود دارد";
-        } else if (errors.includes("username")) {
-          errorMessage = "یک کاربر با این نام کاربری از قبل وجود دارد";
-        }
-
-        return NextResponse.json(
-          { 
-            error: errorMessage,
-            existingFields: errors 
-          },
-          { status: 409 } // 409 Conflict is appropriate for duplicate resources
-        );
+        return NextResponse.json({ error }, { status: 409 });
+      }
+    } else {
+      const user = await User.findOne({ email: normalizedEmail });
+      if (!user) {
+        return NextResponse.json({
+          error: "No account found with this email. Please sign up first.",
+        });
       }
     }
 
-    const user = await User.findOne({ email: email.toLowerCase().trim() });
+    // Generate a secure, random token
+    const token = crypto.randomBytes(32).toString("hex");
+    const tokenHash = await bcrypt.hash(token, 10);
 
-    if (isSignUp && !user) {
-      const newUser = new User({
-        email: email.toLowerCase().trim(),
-        userName: username.trim(),
-      });
-      await newUser.save();
-    }
+    // Set an expiration time for the magic link (e.g., 15 minutes)
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    const magicToken = await new SignJWT({
-      email,
-      userId: user?._id || (isSignUp ? "new_user" : null),
-      newUser: !user,
-    })
-      .setProtectedHeader({ alg: "HS256" })
-      .setExpirationTime("10m")
-      .sign(new TextEncoder().encode(process.env.MAGIC_LINK_SECRET!));
+    // Create a new magic link document
+    await MagicLink.create({
+      email: normalizedEmail,
+      username: isSignUp ? trimmedUsername : undefined,
+      tokenHash,
+      expiresAt,
+    });
 
-    const magicUrl = `${process.env.NEXT_PUBLIC_BASE_URL}/api/auth/verify?token=${encodeURIComponent(
-      magicToken
-    )}`;
+    const magicUrl = `${process.env.NEXT_PUBLIC_BASE_URL}/api/auth/verify?token=${token}`;
 
     // --- Send Email (nodemailer) ---
     const transporter = nodemailer.createTransport({
@@ -131,17 +121,25 @@ export async function POST(req: Request) {
     await transporter.sendMail({
       from: process.env.EMAIL_FROM!,
       to: email,
-      subject: isSignUp ? "Your account verification link" : "Your sign-in link",
+      subject: isSignUp
+        ? "Your account verification link"
+        : "Your sign-in link",
       html: `
-        <p>${isSignUp ? "Click to verify your account" : "Click to sign in"} — this link expires in 10 minutes.</p>
-        <p><a href="${magicUrl}">${isSignUp ? "Verify your account" : "Sign in to your account"}</a></p>
+        <p>${
+          isSignUp ? "Click to verify your account" : "Click to sign in"
+        } — this link expires in 15 minutes.</p>
+        <p><a href="${magicUrl}">${
+        isSignUp ? "Verify your account" : "Sign in to your account"
+      }</a></p>
       `,
     });
 
-    // Return generic response (avoid revealing whether account exists for login)
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("Magic link request error:", err);
+    if (err instanceof z.ZodError) {
+        return NextResponse.json({ error: err.errors }, { status: 400 });
+    }
     return NextResponse.json(
       { error: "Internal server error" },
       { status: 500 }
