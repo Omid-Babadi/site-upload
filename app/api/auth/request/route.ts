@@ -1,13 +1,26 @@
 import { NextResponse } from "next/server";
-import { SignJWT } from "jose";
 import nodemailer from "nodemailer";
 import User from "@/models/User";
+import MagicToken from "@/models/MagicToken";
 import { Connection } from "@/lib/db/connection";
+import crypto from "crypto";
+import { rateLimiterIp, rateLimiterEmail } from "@/lib/rate-limiter";
 
 export async function POST(req: Request) {
+  const ip = (req.headers.get("x-forwarded-for") ?? "127.0.0.1").split(",")[0];
+
   try {
     const body = await req.json();
     const { email, username, isSignUp, recaptchaToken } = body;
+
+    try {
+        await Promise.all([
+            rateLimiterIp.consume(ip),
+            rateLimiterEmail.consume(email),
+        ]);
+    } catch (err) {
+        return NextResponse.json({ error: "Too many requests" }, { status: 429 });
+    }
 
     // Validate required fields
     if (!email || !recaptchaToken) {
@@ -42,7 +55,6 @@ export async function POST(req: Request) {
 
     const recaptchaData = await recaptchaResponse.json();
 
-    // Check if reCAPTCHA verification succeeded
     if (!recaptchaData.success || recaptchaData.score < 0.5) {
       console.error("reCAPTCHA verification failed:", recaptchaData);
       return NextResponse.json(
@@ -53,69 +65,69 @@ export async function POST(req: Request) {
 
     await Connection();
 
-    // For signup, check if user already exists
-    if (isSignUp) {
-      const existingUser = await User.findOne({
-        $or: [
-          { email: email.toLowerCase().trim() },
-          { username: username.trim() }
-        ]
-      });
-
-      if (existingUser) {
-        // Check which field(s) already exist
-        const errors = [];
-        
-        if (existingUser.email === email.toLowerCase().trim()) {
-          errors.push("email");
-        }
-        
-        if (existingUser.username === username.trim()) {
-          errors.push("username");
-        }
-
-        // Return specific error message
-        let errorMessage = "";
-        if (errors.length === 2) {
-          errorMessage = "یک کاربر با این نام کاربری و ایمیل از قبل وجود دارد";
-        } else if (errors.includes("email")) {
-          errorMessage = "یک کاربر با این ایمیل از قبل وجود دارد";
-        } else if (errors.includes("username")) {
-          errorMessage = "یک کاربر با این نام کاربری از قبل وجود دارد";
-        }
-
-        return NextResponse.json(
-          { 
-            error: errorMessage,
-            existingFields: errors 
-          },
-          { status: 409 } // 409 Conflict is appropriate for duplicate resources
-        );
-      }
-    }
-
     const user = await User.findOne({ email: email.toLowerCase().trim() });
 
-    if (isSignUp && !user) {
-      const newUser = new User({
-        email: email.toLowerCase().trim(),
-        userName: username.trim(),
-      });
-      await newUser.save();
+    if (isSignUp) {
+        const existingUser = await User.findOne({
+            $or: [
+              { email: email.toLowerCase().trim() },
+              { username: username.trim() }
+            ]
+          });
+
+          if (existingUser) {
+            const errors = [];
+
+            if (existingUser.email === email.toLowerCase().trim()) {
+              errors.push("email");
+            }
+
+            if (existingUser.username === username.trim()) {
+              errors.push("username");
+            }
+
+            let errorMessage = "";
+            if (errors.length === 2) {
+              errorMessage = "A user with this username and email already exists";
+            } else if (errors.includes("email")) {
+              errorMessage = "A user with this email already exists";
+            } else if (errors.includes("username")) {
+              errorMessage = "A user with this username already exists";
+            }
+
+            return NextResponse.json(
+              {
+                error: errorMessage,
+                existingFields: errors
+              },
+              { status: 409 }
+            );
+          }
+    } else {
+        if (!user) {
+            // To prevent account enumeration, return a generic success response
+            // even if the user doesn't exist.
+            return NextResponse.json({ ok: true });
+        }
     }
 
-    const magicToken = await new SignJWT({
-      email,
-      userId: user?._id || (isSignUp ? "new_user" : null),
-      newUser: !user,
-    })
-      .setProtectedHeader({ alg: "HS256" })
-      .setExpirationTime("10m")
-      .sign(new TextEncoder().encode(process.env.MAGIC_LINK_SECRET!));
+    // Generate a secure, random token and its SHA-256 hash
+    const token = crypto.randomBytes(32).toString("hex");
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
 
-    const magicUrl = `${process.env.NEXT_PUBLIC_BASE_URL}/api/auth/verify?token=${encodeURIComponent(
-      magicToken
-    )}`;
+    // Set token expiration to 10 minutes from now
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+    // Create a new magic token document
+    await MagicToken.create({
+      userId: user?._id, // This can be null for signups
+      tokenHash,
+      expiresAt,
+      // Store email and username for signups where user doesn't exist yet
+      ...(isSignUp && { email: email.toLowerCase().trim(), username: username.trim() }),
+    });
+
+    const magicUrl = `${process.env.NEXT_PUBLIC_BASE_URL}/api/auth/verify?token=${token}`;
 
     // --- Send Email (nodemailer) ---
     const transporter = nodemailer.createTransport({
@@ -138,7 +150,6 @@ export async function POST(req: Request) {
       `,
     });
 
-    // Return generic response (avoid revealing whether account exists for login)
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("Magic link request error:", err);
