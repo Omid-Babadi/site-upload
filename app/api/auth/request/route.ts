@@ -1,38 +1,75 @@
-import { NextResponse } from "next/server";
-import { SignJWT } from "jose";
+// /app/api/auth/request/route.ts
+import { NextResponse, NextRequest } from "next/server";
 import nodemailer from "nodemailer";
+import crypto from "crypto";
+import bcrypt from "bcrypt";
 import User from "@/models/User";
+import MagicToken from "@/models/MagicToken";
 import { Connection } from "@/lib/db/connection";
+import { z } from "zod";
+import Redis from "ioredis";
+import { RateLimiterRedis } from "rate-limiter-flexible";
 
-export async function POST(req: Request) {
+// --- Rate Limiting (Redis) ---
+const redisClient = new Redis(process.env.REDIS_URL || "redis://localhost:6379");
+
+const ipRateLimiter = new RateLimiterRedis({
+  storeClient: redisClient,
+  keyPrefix: "rate_limit_ip",
+  points: 5, // 5 requests
+  duration: 10 * 60, // per 10 minutes
+});
+
+const emailRateLimiter = new RateLimiterRedis({
+  storeClient: redisClient,
+  keyPrefix: "rate_limit_email",
+  points: 3, // 3 requests
+  duration: 60 * 60, // per 1 hour
+});
+// --- End Rate Limiting ---
+
+// Zod schema for input validation
+const requestSchema = z.object({
+  email: z.string().email("Invalid email address"),
+  username: z.string().optional(),
+  isSignUp: z.boolean(),
+  rememberMe: z.boolean().optional(),
+  recaptchaToken: z.string().min(1, "reCAPTCHA token is required"),
+});
+
+// Helper to generate a secure random token
+const generateToken = () => crypto.randomBytes(32).toString("hex");
+
+export async function POST(req: NextRequest) {
+  const ip = req.ip ?? req.headers.get("x-forwarded-for") ?? "127.0.0.1";
+
   try {
+    // 1. Apply IP Rate Limiting
+    await ipRateLimiter.consume(ip);
+
     const body = await req.json();
-    const { email, username, isSignUp, recaptchaToken } = body;
 
-    // Validate required fields
-    if (!email || !recaptchaToken) {
+    // 2. Validate input
+    const validation = requestSchema.safeParse(body);
+    if (!validation.success) {
       return NextResponse.json(
-        { error: "Email and reCAPTCHA verification required" },
+        { error: "Invalid input", details: validation.error.flatten() },
         { status: 400 }
       );
     }
 
-    // For signup, username is required
-    if (isSignUp && !username) {
-      return NextResponse.json(
-        { error: "Username is required for signup" },
-        { status: 400 }
-      );
-    }
+    const { email, username, isSignUp, recaptchaToken, rememberMe } = validation.data;
+    const lowercasedEmail = email.toLowerCase().trim();
 
-    // Verify reCAPTCHA token
+    // 3. Apply Email Rate Limiting
+    await emailRateLimiter.consume(lowercasedEmail);
+
+    // 4. Verify reCAPTCHA
     const recaptchaResponse = await fetch(
       "https://www.google.com/recaptcha/api/siteverify",
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
           secret: process.env.RECAPTCHA_SECRET_KEY!,
           response: recaptchaToken,
@@ -41,110 +78,81 @@ export async function POST(req: Request) {
     );
 
     const recaptchaData = await recaptchaResponse.json();
-
-    // Check if reCAPTCHA verification succeeded
     if (!recaptchaData.success || recaptchaData.score < 0.5) {
-      console.error("reCAPTCHA verification failed:", recaptchaData);
-      return NextResponse.json(
-        { error: "reCAPTCHA verification failed" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "reCAPTCHA verification failed" }, { status: 400 });
     }
 
     await Connection();
 
-    // For signup, check if user already exists
+    const trimmedUsername = username?.trim();
+
+    // 5. Handle Signup
     if (isSignUp) {
+      if (!trimmedUsername) {
+        return NextResponse.json({ error: "Username is required for signup" }, { status: 400 });
+      }
+
       const existingUser = await User.findOne({
-        $or: [
-          { email: email.toLowerCase().trim() },
-          { username: username.trim() }
-        ]
+        $or: [{ email: lowercasedEmail }, { username: trimmedUsername }],
       });
 
       if (existingUser) {
-        // Check which field(s) already exist
-        const errors = [];
-        
-        if (existingUser.email === email.toLowerCase().trim()) {
-          errors.push("email");
+        let errorMessage = "User already exists.";
+        if (existingUser.email === lowercasedEmail) {
+          errorMessage = "A user with this email already exists.";
+        } else {
+          errorMessage = "A user with this username already exists.";
         }
-        
-        if (existingUser.username === username.trim()) {
-          errors.push("username");
-        }
-
-        // Return specific error message
-        let errorMessage = "";
-        if (errors.length === 2) {
-          errorMessage = "یک کاربر با این نام کاربری و ایمیل از قبل وجود دارد";
-        } else if (errors.includes("email")) {
-          errorMessage = "یک کاربر با این ایمیل از قبل وجود دارد";
-        } else if (errors.includes("username")) {
-          errorMessage = "یک کاربر با این نام کاربری از قبل وجود دارد";
-        }
-
-        return NextResponse.json(
-          { 
-            error: errorMessage,
-            existingFields: errors 
-          },
-          { status: 409 } // 409 Conflict is appropriate for duplicate resources
-        );
+        return NextResponse.json({ error: errorMessage }, { status: 409 });
+      }
+    } else {
+      // For login, check if user exists. If not, don't send a link.
+      const user = await User.findOne({ email: lowercasedEmail });
+      if (!user) {
+        return NextResponse.json({ ok: true });
       }
     }
 
-    const user = await User.findOne({ email: email.toLowerCase().trim() });
+    // 6. Generate and store one-time token
+    const token = generateToken();
+    const tokenHash = await bcrypt.hash(token, 10);
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    if (isSignUp && !user) {
-      const newUser = new User({
-        email: email.toLowerCase().trim(),
-        userName: username.trim(),
-      });
-      await newUser.save();
-    }
+    await MagicToken.create({
+      email: lowercasedEmail,
+      username: trimmedUsername,
+      tokenHash,
+      type: isSignUp ? "signup" : "login",
+      rememberMe: rememberMe || false,
+      expiresAt,
+    });
 
-    const magicToken = await new SignJWT({
-      email,
-      userId: user?._id || (isSignUp ? "new_user" : null),
-      newUser: !user,
-    })
-      .setProtectedHeader({ alg: "HS256" })
-      .setExpirationTime("10m")
-      .sign(new TextEncoder().encode(process.env.MAGIC_LINK_SECRET!));
+    // 7. Send Email
+    const magicUrl = `${process.env.NEXT_PUBLIC_BASE_URL}/api/auth/verify?token=${token}`;
 
-    const magicUrl = `${process.env.NEXT_PUBLIC_BASE_URL}/api/auth/verify?token=${encodeURIComponent(
-      magicToken
-    )}`;
-
-    // --- Send Email (nodemailer) ---
     const transporter = nodemailer.createTransport({
-      host: process.env.EMAIL_SERVER_HOST!,
-      port: Number(process.env.EMAIL_SERVER_PORT! || 587),
-      secure: Number(process.env.EMAIL_SERVER_PORT) === 465,
-      auth: {
-        user: process.env.EMAIL_SERVER_USER!,
-        pass: process.env.EMAIL_SERVER_PASSWORD!,
-      },
+        host: process.env.EMAIL_SERVER_HOST!,
+        port: Number(process.env.EMAIL_SERVER_PORT! || 587),
+        secure: Number(process.env.EMAIL_SERVER_PORT) === 465,
+        auth: {
+            user: process.env.EMAIL_SERVER_USER!,
+            pass: process.env.EMAIL_SERVER_PASSWORD!,
+        },
     });
 
     await transporter.sendMail({
-      from: process.env.EMAIL_FROM!,
-      to: email,
-      subject: isSignUp ? "Your account verification link" : "Your sign-in link",
-      html: `
-        <p>${isSignUp ? "Click to verify your account" : "Click to sign in"} — this link expires in 10 minutes.</p>
-        <p><a href="${magicUrl}">${isSignUp ? "Verify your account" : "Sign in to your account"}</a></p>
-      `,
+        from: process.env.EMAIL_FROM!,
+        to: email,
+        subject: isSignUp ? "Complete Your Signup" : "Sign In to Your Account",
+        html: `<p>Click the link to ${isSignUp ? "complete your signup" : "sign in"}. This link expires in 15 minutes.</p><p><a href="${magicUrl}">Click here</a></p>`,
     });
 
-    // Return generic response (avoid revealing whether account exists for login)
     return NextResponse.json({ ok: true });
-  } catch (err) {
-    console.error("Magic link request error:", err);
-    return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 }
-    );
+  } catch (err: any) {
+    if (err instanceof Error && err.name === 'RateLimiterRes') {
+        return NextResponse.json({ error: "Too many requests." }, { status: 429 });
+    }
+    console.error("Auth request error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
