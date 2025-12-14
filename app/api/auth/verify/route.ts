@@ -12,41 +12,54 @@ export async function GET(req: Request) {
     const url = new URL(req.url);
     const token = url.searchParams.get("token");
     if (!token) {
-      // build absolute URL relative to this request
       return NextResponse.redirect(new URL("/login?error=missing-token", req.url));
     }
 
     // Verify magic JWT
-    const { payload } = await jwtVerify(token, new TextEncoder().encode(process.env.MAGIC_LINK_SECRET!));
+    const { payload } = await jwtVerify(
+      token, 
+      new TextEncoder().encode(process.env.MAGIC_LINK_SECRET!)
+    );
+    
     const email = String(payload.email || "");
     const newUserFlag = Boolean((payload as any).newUser);
+    const usernameFromPayload = String((payload as any).username || ""); // Get username from payload
 
     // Find or create user
     let user = await User.findOne({ email });
+    let isNewUser = false;
+    
     if (!user && newUserFlag) {
+      // Create new user with username from signup
       user = await User.create({
         email,
-        userName: email.split("@")[0], // default username (adjust if you require validation)
+        userName: usernameFromPayload || email.split("@")[0], // Use username from signup or email prefix
         role: "user",
+        onboardingCompleted: false, // New users need onboarding
         affiliate: "",
         isPremium: false,
       });
+      isNewUser = true;
     }
 
     if (!user) {
       return NextResponse.redirect(new URL("/login?error=user-not-found", req.url));
     }
 
-    // Create session JWT (longer lived)
+    // Check if user needs onboarding
+    const needsOnboarding = !user.onboardingCompleted;
+
+    // Create session JWT (include onboarding status)
     const sessionToken = await new SignJWT({
       id: user._id.toString(),
       role: user.role,
+      onboardingCompleted: user.onboardingCompleted,
     })
       .setProtectedHeader({ alg: "HS256" })
       .setExpirationTime("7d")
       .sign(new TextEncoder().encode(process.env.JWT_SESSION_SECRET!));
 
-    // NOTE: cookies() returns a Promise in App Route — await it
+    // Set the cookie
     const cookiesStore = await cookies();
     cookiesStore.set({
       name: "auth_token",
@@ -58,11 +71,14 @@ export async function GET(req: Request) {
       maxAge: 60 * 60 * 24 * 7, // 7 days
     });
 
-    // Redirect to dashboard (absolute relative to request)
-    return NextResponse.redirect(new URL("/dashboard", req.url));
+    // Redirect based on onboarding status
+    if (needsOnboarding) {
+      return NextResponse.redirect(new URL("/onboarding", req.url));
+    } else {
+      return NextResponse.redirect(new URL("/dashboard", req.url));
+    }
   } catch (err) {
     console.error("Verify error:", err);
-    // invalid token or other error -> show login with message
     return NextResponse.redirect(new URL("/login?error=invalid-link", req.url));
   }
 }

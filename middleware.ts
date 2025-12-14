@@ -30,7 +30,7 @@ export async function middleware(req: NextRequest) {
       new TextEncoder().encode(process.env.JWT_SESSION_SECRET!)
     );
 
-    if (pathname.startsWith("/admin") && payload.role !== "admin") {
+    if (pathname.startsWith("/admin") && payload.role !== "user") {
       return NextResponse.redirect(new URL("/not-authorized", req.url));
     }
 

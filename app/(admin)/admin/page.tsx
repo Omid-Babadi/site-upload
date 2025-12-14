@@ -4,9 +4,7 @@ import { useState, useEffect, useCallback } from "react"
 import { AdminSidebar } from "@/app/(admin)/_components/admin-sidebar"
 import { DashboardView } from "@/app/(admin)/_components/dashboard-view"
 import { ModelView } from "@/app/(admin)/_components/model-view"
-import { ModelEditor } from "@/app/(admin)/_components/model-editor"
 import { SettingsView } from "@/app/(admin)/_components/settings-view"
-import { db } from "@/lib/store"
 import type { Model, ModelRecord } from "@/lib/types"
 
 export default function AdminPanel() {
@@ -14,18 +12,22 @@ export default function AdminPanel() {
   const [records, setRecords] = useState<Record<string, ModelRecord[]>>({})
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
   const [currentView, setCurrentView] = useState<"dashboard" | "models" | "settings">("dashboard")
-  const [isEditing, setIsEditing] = useState(false)
-  const [isCreating, setIsCreating] = useState(false)
 
   const loadData = useCallback(async () => {
-    const loadedModels = await db.getModels()
-    setModels(loadedModels)
+    try {
+      const modelsRes = await fetch("/api/admin/models")
+      const loadedModels = await modelsRes.json()
+      setModels(loadedModels)
 
-    const recordsMap: Record<string, ModelRecord[]> = {}
-    for (const model of loadedModels) {
-      recordsMap[model.id] = await db.getRecords(model.id)
+      const recordsMap: Record<string, ModelRecord[]> = {}
+      for (const model of loadedModels) {
+        const recordsRes = await fetch(`/api/admin/models/${model.id}/records`)
+        recordsMap[model.id] = await recordsRes.json()
+      }
+      setRecords(recordsMap)
+    } catch (error) {
+      console.error("Failed to load data:", error)
     }
-    setRecords(recordsMap)
   }, [])
 
   useEffect(() => {
@@ -35,58 +37,55 @@ export default function AdminPanel() {
   const selectedModel = models.find((m) => m.id === selectedModelId)
   const selectedRecords = selectedModelId ? records[selectedModelId] || [] : []
 
-  const handleCreateModel = async (modelData: Omit<Model, "id" | "createdAt" | "updatedAt">) => {
-    const newModel = await db.createModel(modelData)
-    setModels([...models, newModel])
-    setRecords({ ...records, [newModel.id]: [] })
-    setSelectedModelId(newModel.id)
-    setIsCreating(false)
-    setCurrentView("models")
-  }
-
-  const handleUpdateModel = async (modelData: Omit<Model, "id" | "createdAt" | "updatedAt">) => {
-    if (!selectedModelId) return
-    const updated = await db.updateModel(selectedModelId, modelData)
-    setModels(models.map((m) => (m.id === selectedModelId ? updated : m)))
-    setIsEditing(false)
-  }
-
-  const handleDeleteModel = async () => {
-    if (!selectedModelId) return
-    await db.deleteModel(selectedModelId)
-    setModels(models.filter((m) => m.id !== selectedModelId))
-    const newRecords = { ...records }
-    delete newRecords[selectedModelId]
-    setRecords(newRecords)
-    setSelectedModelId(null)
-    setCurrentView("dashboard")
-  }
-
   const handleCreateRecord = async (data: Omit<ModelRecord, "id">) => {
     if (!selectedModelId) return
-    const newRecord = await db.createRecord(selectedModelId, data)
-    setRecords({
-      ...records,
-      [selectedModelId]: [...(records[selectedModelId] || []), newRecord],
-    })
+    try {
+      const res = await fetch(`/api/admin/models/${selectedModelId}/records`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      })
+      const newRecord = await res.json()
+      setRecords({
+        ...records,
+        [selectedModelId]: [...(records[selectedModelId] || []), newRecord],
+      })
+    } catch (error) {
+      console.error("Failed to create record:", error)
+    }
   }
 
   const handleUpdateRecord = async (recordId: string, data: Partial<ModelRecord>) => {
     if (!selectedModelId) return
-    const updated = await db.updateRecord(selectedModelId, recordId, data)
-    setRecords({
-      ...records,
-      [selectedModelId]: records[selectedModelId].map((r) => (r.id === recordId ? updated : r)),
-    })
+    try {
+      const res = await fetch(`/api/admin/models/${selectedModelId}/records/${recordId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      })
+      const updated = await res.json()
+      setRecords({
+        ...records,
+        [selectedModelId]: records[selectedModelId].map((r) => (r.id === recordId ? updated : r)),
+      })
+    } catch (error) {
+      console.error("Failed to update record:", error)
+    }
   }
 
   const handleDeleteRecord = async (recordId: string) => {
     if (!selectedModelId) return
-    await db.deleteRecord(selectedModelId, recordId)
-    setRecords({
-      ...records,
-      [selectedModelId]: records[selectedModelId].filter((r) => r.id !== recordId),
-    })
+    try {
+      await fetch(`/api/admin/models/${selectedModelId}/records/${recordId}`, {
+        method: "DELETE",
+      })
+      setRecords({
+        ...records,
+        [selectedModelId]: records[selectedModelId].filter((r) => r.id !== recordId),
+      })
+    } catch (error) {
+      console.error("Failed to delete record:", error)
+    }
   }
 
   const recordCounts = Object.fromEntries(Object.entries(records).map(([id, recs]) => [id, recs.length]))
@@ -96,27 +95,19 @@ export default function AdminPanel() {
       <AdminSidebar
         models={models}
         selectedModelId={selectedModelId}
-        onSelectModel={setSelectedModelId}
-        onAddModel={() => {
-          setIsCreating(true)
-          setIsEditing(false)
+        onSelectModel={(modelId) => {
+          setSelectedModelId(modelId)
           setCurrentView("models")
+        }}
+        onAddModel={() => {
+          // This functionality is removed for now
         }}
         currentView={currentView}
         onViewChange={setCurrentView}
       />
 
       <main className="flex-1 overflow-y-auto">
-        {isCreating ? (
-          <ModelEditor models={models} onSave={handleCreateModel} onCancel={() => setIsCreating(false)} />
-        ) : isEditing && selectedModel ? (
-          <ModelEditor
-            model={selectedModel}
-            models={models}
-            onSave={handleUpdateModel}
-            onCancel={() => setIsEditing(false)}
-          />
-        ) : currentView === "dashboard" ? (
+        {currentView === "dashboard" ? (
           <DashboardView models={models} recordCounts={recordCounts} />
         ) : currentView === "settings" ? (
           <SettingsView />
@@ -124,8 +115,12 @@ export default function AdminPanel() {
           <ModelView
             model={selectedModel}
             records={selectedRecords}
-            onEditModel={() => setIsEditing(true)}
-            onDeleteModel={handleDeleteModel}
+            onEditModel={() => {
+              // This functionality is removed for now
+            }}
+            onDeleteModel={() => {
+              // This functionality is removed for now
+            }}
             onCreateRecord={handleCreateRecord}
             onUpdateRecord={handleUpdateRecord}
             onDeleteRecord={handleDeleteRecord}

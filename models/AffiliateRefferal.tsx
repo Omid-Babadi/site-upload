@@ -5,6 +5,8 @@ export interface IAffiliateReferral extends Document {
   inviteeId: Types.ObjectId;
   referralCode: string;
   rewardStatus: "pending" | "rewarded" | "cancelled";
+  rewardAmount?: number; // New: Amount tied to this specific referral
+  actionType?: "signup" | "premium_upgrade" | "purchase"; // New: What action triggered it
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -32,6 +34,16 @@ const affiliateReferralSchema = new Schema<IAffiliateReferral>(
       enum: ["pending", "rewarded", "cancelled"],
       default: "pending",
     },
+    rewardAmount: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    actionType: {
+      type: String,
+      enum: ["signup", "premium_upgrade", "purchase"],
+      default: "signup",
+    },
   },
   {
     timestamps: true,
@@ -41,7 +53,4 @@ const affiliateReferralSchema = new Schema<IAffiliateReferral>(
 // Prevent duplicate referral for same invitee
 affiliateReferralSchema.index({ inviterId: 1, inviteeId: 1 }, { unique: true });
 
-export default mongoose.model<IAffiliateReferral>(
-  "AffiliateReferral",
-  affiliateReferralSchema
-);
+export default mongoose.model<IAffiliateReferral>("AffiliateReferral", affiliateReferralSchema);

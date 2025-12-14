@@ -1,36 +1,27 @@
-import mongoose, { Schema, Document } from "mongoose";
+// models/User.ts
+import mongoose, { Schema, Document, Types } from "mongoose";
 
 export interface IUser extends Document {
+  email: string;
+  userName: string;
   name?: string;
   lastName?: string;
-  userName?: string;
-  email: string;
-  phoneNumber?: number;
+  phoneNumber?: string;
   role: "user" | "admin";
-  isPremium: boolean;
+  plan: string;
+  credits: number;
   premium_until?: Date | null;
+  referralCode?: string;
+  referralSource?: string;
+  invitedBy?: Types.ObjectId;
+  affiliateBalance: number;
   createdAt?: Date;
+  onboardingCompleted: boolean;
   updatedAt?: Date;
 }
 
 const userSchema = new Schema<IUser>(
   {
-    name: {
-      type: String,
-      require : false,
-      trim: true,
-    },
-    lastName: {
-      type: String,
-      trim: true,
-      require : false,
-    },
-    userName: {
-      type: String,
-      require : true,
-      unique: true,
-      trim: true,
-    },
     email: {
       type: String,
       required: true,
@@ -38,27 +29,75 @@ const userSchema = new Schema<IUser>(
       lowercase: true,
       trim: true,
     },
+    userName: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+    },
+    name: {
+      type: String,
+      trim: true,
+    },
+    lastName: {
+      type: String,
+      trim: true,
+    },
     phoneNumber: {
-      type: Number,
-      required: false,
+      type: String,
+      sparse: true,
+      trim: true,
+    },
+    referralSource: {
+      type: String,
+      enum: ["social-media", "search-engine", "friend", "advertisement", "other", ""],
+      default: "",
+    },
+    onboardingCompleted: {
+      type: Boolean,
+      default: false,
     },
     role: {
       type: String,
       enum: ["user", "admin"],
       default: "user",
     },
-    isPremium: {
-      type: Boolean,
-      default: false,
+    plan: {
+      type: String,
+      enum: ['a', 'b', 'c'],
+      default: 'a',
+    },
+    credits: {
+      type: Number,
+      default: 0,
     },
     premium_until: {
       type: Date,
       default: null,
     },
+    referralCode: {
+      type: String,
+      unique: true,
+      sparse: true,
+      index: true,
+    },
+    invitedBy: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    affiliateBalance: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
   },
   {
-    timestamps: true, // adds createdAt & updatedAt automatically
+    timestamps: true,
   }
 );
 
-export default mongoose.model<IUser>("User", userSchema);
+// Check if model already exists to prevent OverwriteModelError
+const User = mongoose.models.User || mongoose.model<IUser>("User", userSchema);
+
+export default User;

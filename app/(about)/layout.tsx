@@ -1,6 +1,6 @@
 import type React from "react";
 import type { Metadata } from "next";
-import "./globals.css";
+import "..//globals.css";
 import localFont from "next/font/local";
 import { Header } from "@/components/partials/header";
 import { Footer } from "@/components/partials/footer";
@@ -59,7 +59,7 @@ export const metadata: Metadata = {
 const myFont = localFont({
   src: [
     {
-      path: "../public/Samim-Medium.ttf",
+      path: "../../public/Samim-Medium.ttf",
       style: "normal",
     },
   ],

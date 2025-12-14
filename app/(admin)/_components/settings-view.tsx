@@ -45,13 +45,13 @@ export function SettingsView() {
               defaultValue="In-Memory (دمو)"
               disabled
             />
-            <p className="text-xs text-muted-foreground text-right">lib/store.ts را با پیاده‌سازی ORM خود جایگزین کنید</p>
+            <p className="text-xs text-muted-foreground text-right">Implement your ORM adapter.</p>
           </div>
         </div>
 
         <Button className="w-full">
           <Zap className="h-4 w-4 mr-2" />
-          تست اتصال
+          Test Connection
         </Button>
       </div>
 
@@ -61,26 +61,25 @@ export function SettingsView() {
             <Code className="h-5 w-5 text-primary" />
           </div>
           <div>
-            <h2 className="font-semibold text-foreground text-right">راهنمای یکپارچه‌سازی</h2>
-            <p className="text-sm text-muted-foreground text-right">نحوه اتصال پایگاه داده شما</p>
+            <h2 className="font-semibold text-foreground text-right">Integration Guide</h2>
+            <p className="text-sm text-muted-foreground text-right">How to connect your database</p>
           </div>
         </div>
 
         <div className="space-y-3 text-sm">
           <p className="text-muted-foreground text-right">
-            این پنل مدیریت به گونه‌ای طراحی شده که با هر ORM کار کند. برای اتصال پایگاه داده خود:
+            This admin panel is designed to work with any ORM. To connect your database:
           </p>
           <ol className="list-decimal list-inside space-y-2 text-muted-foreground text-right">
             <li>
-              رابط <code className="text-primary bg-secondary px-1 rounded">ORMAdapter</code> را در{" "}
-              <code className="text-primary bg-secondary px-1 rounded">lib/types.ts</code> پیاده‌سازی کنید
+              Implement the <code className="text-primary bg-secondary px-1 rounded">ORMAdapter</code> interface in{" "}
+              <code className="text-primary bg-secondary px-1 rounded">lib/types.ts</code>
             </li>
             <li>
-              <code className="text-primary bg-secondary px-1 rounded">InMemoryAdapter</code> را در{" "}
-              <code className="text-primary bg-secondary px-1 rounded">lib/store.ts</code> جایگزین کنید
+              Create a new adapter file (e.g., <code className="text-primary bg-secondary px-1 rounded">lib/myAdapter.ts</code>)
             </li>
             <li>
-              نمونه آداپتور خود را به عنوان <code className="text-primary bg-secondary px-1 rounded">db</code> صادر کنید
+              Export your adapter instance as <code className="text-primary bg-secondary px-1 rounded">db</code>
             </li>
           </ol>
         </div>
